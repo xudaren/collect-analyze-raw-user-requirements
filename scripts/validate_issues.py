@@ -4,10 +4,13 @@
 The collection root directly contains {年份}年/ directories. It defaults to
 <current working directory>/收集分析原始用户需求; pass a path to validate a
 custom root. Records must contain the two-part structure: 总结真实的需求
-and 原始需求沟通时间轴信息线. Records with the old 问题描述/时间轴
-structure produce a migration warning.
+and 原始需求沟通时间轴信息线, with non-empty subsections and at least one
+timeline entry. Records with the old 问题描述/时间轴 structure produce a
+migration warning.
 
 Usage: python validate_issues.py [收件根目录]
+
+Exit codes: 0 通过（可能有警告）; 1 有错误; 2 用法错误.
 """
 
 import datetime
@@ -42,6 +45,58 @@ OLD_SECTIONS = ("## 问题描述", "## 时间轴")
 ID_RE = re.compile(r"^ISS-(\d{8})-(\d{3})$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 DIR_RE = re.compile(r"^(\d{8})")
+HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$")
+DESCRIPTION_MIN = 10
+DESCRIPTION_MAX = 50
+
+
+def section_content(text, heading):
+    """Return non-empty body lines under heading, or None if heading is absent."""
+    level = len(heading) - len(heading.lstrip("#"))
+    title = heading[level:].strip()
+    capturing = False
+    found = False
+    content = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        match = HEADING_RE.match(stripped)
+        if match:
+            if capturing and len(match.group(1)) <= level:
+                break
+            if (
+                not capturing
+                and len(match.group(1)) == level
+                and match.group(2).strip() == title
+            ):
+                capturing = True
+                found = True
+            continue
+        if capturing and stripped:
+            content.append(stripped)
+    return content if found else None
+
+
+def timeline_content(text):
+    """Return body lines under 原始需求沟通时间轴信息线 before its first subheading."""
+    capturing = False
+    content = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        match = HEADING_RE.match(stripped)
+        if match:
+            level = len(match.group(1))
+            if capturing:
+                if level <= 3:
+                    break
+                continue
+            if level == 2 and match.group(2).strip().endswith(
+                "原始需求沟通时间轴信息线"
+            ):
+                capturing = True
+            continue
+        if capturing and stripped:
+            content.append(stripped)
+    return content
 
 
 def parse_frontmatter(text):
@@ -99,7 +154,15 @@ def validate(root):
         is_record = bool(fields) and fields.get("问题记录", "").strip().lower() == "true"
         if not is_record:
             if path.stem == path.parent.name:
-                warnings.append(f"{rel}: 同名记录缺少 问题记录: true，不会进入 Base")
+                if fields and "问题记录" in fields:
+                    warnings.append(
+                        f"{rel}: 问题记录 属性为 {fields['问题记录']!r}，"
+                        "不是 true，不会进入 Base"
+                    )
+                else:
+                    warnings.append(
+                        f"{rel}: 同名记录缺少 问题记录: true，不会进入 Base"
+                    )
             continue
 
         records.append(path)
@@ -119,6 +182,14 @@ def validate(root):
         dir_match = DIR_RE.match(issue_dir.name)
         if not dir_match:
             errors.append(prefix + "问题目录名不是 YYYYMMDD 开头")
+        else:
+            description = issue_dir.name[8:].strip()
+            if not DESCRIPTION_MIN <= len(description) <= DESCRIPTION_MAX:
+                warnings.append(
+                    prefix
+                    + f"问题描述长度 {len(description)} 字，"
+                    f"不在 {DESCRIPTION_MIN}～{DESCRIPTION_MAX} 字规则范围内"
+                )
 
         issue_id = fields.get("编号", "")
         id_match = ID_RE.match(issue_id)
@@ -170,6 +241,11 @@ def validate(root):
             for section in REQUIRED_SECTIONS + REQUIRED_SUBSECTIONS:
                 if section not in text:
                     errors.append(prefix + f"缺少章节 {section}")
+                    continue
+                if not section_content(text, section):
+                    errors.append(prefix + f"章节为空：{section}")
+            if has_new_structure and not timeline_content(text):
+                errors.append(prefix + "第二部分缺少时间线条目")
 
     return records, errors, warnings
 
@@ -207,4 +283,6 @@ def main():
 
 
 if __name__ == "__main__":
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.exit(main())

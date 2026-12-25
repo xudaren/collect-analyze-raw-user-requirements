@@ -2,8 +2,11 @@
 """Extract cell text from an .xlsx workbook using only the Python standard library.
 
 Usage: python extract_xlsx.py <file.xlsx>
+
+Exit codes: 0 成功; 1 用法错误或无法读取工作簿.
 """
 
+import posixpath
 import re
 import sys
 import zipfile
@@ -51,8 +54,10 @@ def read_sheets(archive):
         target = targets.get(rel_id, "")
         if target.startswith("/"):
             target = target.lstrip("/")
-        elif not target.startswith("xl/"):
-            target = "xl/" + target
+        elif target.startswith("xl/"):
+            target = posixpath.normpath(target)
+        else:
+            target = posixpath.normpath(posixpath.join("xl", target))
         sheets.append((name, target))
     return sheets
 
@@ -106,9 +111,25 @@ def extract(path):
 def main():
     if len(sys.argv) != 2:
         print("用法: python extract_xlsx.py <文件.xlsx>", file=sys.stderr)
-        sys.exit(1)
-    extract(sys.argv[1])
+        return 1
+    path = sys.argv[1]
+    try:
+        extract(path)
+    except FileNotFoundError:
+        print(f"错误: 文件不存在: {path}", file=sys.stderr)
+        return 1
+    except zipfile.BadZipFile:
+        print(f"错误: 不是有效的 .xlsx 文件: {path}", file=sys.stderr)
+        return 1
+    except (KeyError, ET.ParseError) as exc:
+        print(f"错误: 无法解析工作簿 {path}: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    sys.exit(main())
